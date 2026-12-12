@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session management tools",
+    "description": "Agent-facing tools to rename and archive/restore sessions through the official DeepSeek Harness Host services. Registers session_rename and session_archive for use by any agent in the workspace."
+  }
+}

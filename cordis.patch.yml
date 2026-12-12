@@ -1,0 +1,6 @@
+# Mount agent-facing Session management tools (session_rename, session_archive).
+# Depends on ctx.sessionController (@deepseek-ai/dsh-api-session-controller)
+# and ctx.workspaceRegistry (@deepseek-ai/dsh-workspace), both already mounted by web-app.
+- insert:
+    - id: tool-session-ops
+      name: 'dsh-tool-session-ops'

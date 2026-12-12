@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "会话管理工具",
+    "description": "为 agent 提供通过 DeepSeek Harness 官方宿主服务重命名与归档/恢复会话的工具。注册 session_rename 与 session_archive 供工作区内任意 agent 调用。"
+  }
+}
