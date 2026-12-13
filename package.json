@@ -1,6 +1,6 @@
 {
   "name": "dsh-tool-session-ops",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Agent-facing Session management tools for DeepSeek Harness: rename and archive/unarchive sessions through the official Host services.",
   "license": "MIT",
   "type": "module",
