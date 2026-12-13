@@ -40,6 +40,7 @@
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-error": "^0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "^3.20.0",
     "@deepseek-ai/dsh-tools": "^0.3.0-rc.1"
   },
   "scripts": {

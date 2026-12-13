@@ -6,12 +6,29 @@
 
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
+import z from '@deepseek-ai/schemastery'
 
 /** Cordis plugin name. */
 export const name = 'tool-session-ops'
 
 /** Services used by the Session management tools. */
 export const inject = ['tools', 'sessionController', 'workspaceRegistry']
+
+/**
+ * Config for the approval bridge. Only sessions listed here have their
+ * approval requests forwarded to a managed-approval queue the calling agent
+ * can review and decide through approval_list / approval_decide. Everything
+ * else stays on DSH's normal approval channel.
+ * @typedef {object} SessionOpsConfig
+ * @property {string[]} managedSessionIds - Session ids whose approval requests this plugin answers on behalf of the managing agent.
+ * @property {number} pendingTtlMs - How long an unanswered managed request stays in the queue before it times out to `unavailable`. Defaults to 120000.
+ */
+
+/** Plugin-level schema; consumers can drop exact rows from their patch. */
+export const Config = z.object({
+  managedSessionIds: z.array(z.string()).default([]),
+  pendingTtlMs: z.number().min(1000).default(120000),
+})
 
 /**
  * Failure codes a caller can distinguish without parsing a display message.
@@ -30,12 +47,134 @@ export class SessionOpsError extends HarnessError {
 const brandId = (value) => value
 
 /**
- * Register Session rename and archive tools for a Web composition.
+ * Register Session management and managed-approval tools for a Web composition.
  * @param {import('@deepseek-ai/cordis').Context} ctx - context providing the tool registry,
  *   the Session controller, and the Workspace registry.
+ * @param {SessionOpsConfig} config - resolved plugin config.
  */
-export function apply(ctx) {
+export function apply(ctx, config) {
   const isArchived = (id) => ctx.workspaceRegistry.archivedSessionIds.includes(id)
+  const managed = new Set(config?.managedSessionIds ?? [])
+  const pendingTtlMs = config?.pendingTtlMs ?? 120000
+
+  // --- Managed-approval bridge -------------------------------------------
+  // Requests are dispatched to scopeTarget(agent, agent), but a listener
+  // registered on the untagged host ctx receives every session's request.
+  // We intercept only sessions listed in managedSessionIds and hold them in a
+  // queue the managing agent decides via approval_list / approval_decide.
+  /** @type {Map<string, {id:string; sessionId:string; toolName:string; reason?:string; resolve:(o:unknown)=>void; timeout: ReturnType<typeof setTimeout>}>} */
+  const pending = new Map()
+  let nextReqId = 1
+
+  const settle = (id, outcome) => {
+    const entry = pending.get(id)
+    if (entry === undefined) return
+    clearTimeout(entry.timeout)
+    pending.delete(id)
+    entry.resolve(outcome)
+  }
+
+  ctx.on('approval/request', (request, next) => {
+    const agentSessionId = request.agent?.session?.id
+    if (agentSessionId === undefined || !managed.has(agentSessionId)) {
+      return next()
+    }
+    const id = `approval-${agentSessionId}-${nextReqId++}`
+    return new Promise((resolve) => {
+      const entry = {
+        id,
+        sessionId: agentSessionId,
+        toolName: request.toolName,
+        reason: request.reason,
+        resolve,
+        timeout: setTimeout(() => settle(id, 'unavailable'), pendingTtlMs),
+      }
+      pending.set(id, entry)
+    })
+  })
+
+  ctx.tools.register(defineTool({
+    name: 'approval_list',
+    host: 'independent',
+    description:
+      'List managed sessions currently waiting on an approval decision. Returns each pending request id, the session id, the tool being gated, and the optional reason. Use approval_decide to allow or reject one.',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            request_id: { type: 'string' },
+            session_id: { type: 'string' },
+            tool_name: { type: 'string' },
+            reason: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    presentCall: () => ({ card: 'generic', kind: 'read', title: 'List pending approvals' }),
+    isConcurrencySafe: () => true,
+    async execute() {
+      return [...pending.values()].map((entry) => ({
+        request_id: entry.id,
+        session_id: entry.sessionId,
+        tool_name: entry.toolName,
+        reason: entry.reason ?? null,
+      }))
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'approval_decide',
+    host: 'independent',
+    description:
+      'Decide one pending managed approval by request_id. Use was_important evaluation. decision must be "allow" (approve once) or "reject". Only requests listed by approval_list can be decided.',
+    parameters: {
+      request_id: {
+        type: 'string',
+        required: true,
+        description: 'The request_id returned by approval_list.',
+      },
+      decision: {
+        type: 'string',
+        enum: ['allow', 'reject'],
+        required: true,
+        description: 'allow approves this one action; reject denies it.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          request_id: { type: 'string' },
+          decision: { type: 'string' },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    presentCall: (args) => ({
+      card: 'generic',
+      kind: 'other',
+      title: args.decision === 'allow' ? 'Allow approval' : 'Reject approval',
+      rawInput: args.request_id,
+    }),
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      if (exec.agent === undefined) {
+        throw new ToolContextUnavailableError('approval_decide requires a calling agent')
+      }
+      const entry = pending.get(args.request_id)
+      if (entry === undefined) {
+        throw new SessionOpsError(`no pending approval request ${args.request_id}`, 'SESSION_OPS_UNKNOWN_REQUEST')
+      }
+      settle(args.request_id, args.decision === 'allow' ? 'allowed-once' : 'rejected')
+      return { request_id: args.request_id, decision: args.decision }
+    },
+  }))
 
   ctx.tools.register(defineTool({
     name: 'session_rename',
@@ -257,4 +396,12 @@ export function apply(ctx) {
       }
     },
   }))
+
+  ctx.effect(() => () => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timeout)
+      entry.resolve('unavailable')
+    }
+    pending.clear()
+  })
 }
