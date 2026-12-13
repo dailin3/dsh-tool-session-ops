@@ -1,7 +1,8 @@
 /**
- * Session management tools for DSH Web agents: rename and archive/unarchive a
- * session through official Host services.
- * @module @local/dsh-tool-session-ops
+ * Session management and managed-approval tools for DSH Web agents: rename,
+ * archive/unarchive, running-state list/status, and an opt-in bridge that lets
+ * a managing agent approve/reject approval requests of listed sessions.
+ * @module dsh-tool-session-ops
  */
 
 import { HarnessError } from '@deepseek-ai/dsh-error'
