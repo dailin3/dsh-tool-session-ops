@@ -19,6 +19,13 @@ export class SessionOpsError extends Error {
 export function apply(ctx: {
   sessionController: {
     rename(input: { sessionId: string; title: string }): Promise<{ title: string; seq: number }>
+    list(_request: object, signal: AbortSignal): Promise<{ items: Array<Record<string, unknown>> }>
+    state(input: { sessionId: string }, signal: AbortSignal): Promise<{
+      active?: boolean
+      running?: boolean
+      queue: unknown[] | null
+      pendingInput?: readonly string[]
+    }>
   }
   workspaceRegistry: {
     archivedSessionIds: readonly string[]

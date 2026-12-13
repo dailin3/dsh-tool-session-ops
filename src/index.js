@@ -149,4 +149,112 @@ export function apply(ctx) {
       return { session_id: id, archived: args.archived === true }
     },
   }))
+
+  ctx.tools.register(defineTool({
+    name: 'session_list',
+    host: 'independent',
+    description:
+      'List non-subagent sessions with their current running state. Returns each session id, title when known, whether it is running, whether an agent is available, and last activity time. Use this to see session running status and to pick a session id for other session tools.',
+    parameters: {
+      limit: {
+        type: 'integer',
+        description: 'Maximum entries to return, from 1 to 100. Defaults to 20.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            session_id: { type: 'string' },
+            title: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+            running: { type: 'boolean' },
+            agent_available: { type: 'boolean' },
+            updated_at: { type: 'number' },
+          },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    presentCall: (args) => ({
+      card: 'generic',
+      kind: 'read',
+      title: 'List sessions',
+      rawInput: args,
+    }),
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      if (exec.agent === undefined) {
+        throw new ToolContextUnavailableError('session_list requires a calling agent')
+      }
+      const limit = args.limit == null ? 20 : args.limit
+      const value = await ctx.sessionController.list({}, exec.signal)
+      const items = value.items ?? []
+      return items
+        .filter((summary) => (summary.origin === undefined || summary.origin !== 'subagent'))
+        .slice(0, limit)
+        .map((summary) => {
+          const hints = summary.projections?.values ?? {}
+          const title = typeof hints.title === 'string' ? hints.title : null
+          return {
+            session_id: summary.sessionId,
+            title,
+            running: summary.running === true,
+            agent_available: summary.agentAvailable === true,
+            updated_at: summary.updatedAt,
+          }
+        })
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'session_status',
+    host: 'independent',
+    description:
+      'Read the live passive state of one session: whether it is active or running, its queue length, and what input it is waiting for. pending_input is an array that may include "approval" (awaiting a permission decision), "question" (awaiting an answer), or "other". Use this to see whether a session is stalled waiting on the user before acting.',
+    parameters: {
+      session_id: {
+        type: 'string',
+        required: true,
+        description: 'The target session ID whose running state to read.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          session_id: { type: 'string' },
+          active: { type: 'boolean' },
+          running: { type: 'boolean' },
+          queue_length: { type: 'number' },
+          pending_input: { type: 'array', items: { type: 'string' } },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    presentCall: (args) => ({
+      card: 'generic',
+      kind: 'read',
+      title: 'Session status',
+      rawInput: args.session_id,
+    }),
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      if (exec.agent === undefined) {
+        throw new ToolContextUnavailableError('session_status requires a calling agent')
+      }
+      const id = brandId(args.session_id)
+      const state = await ctx.sessionController.state({ sessionId: id }, exec.signal)
+      return {
+        session_id: id,
+        active: state.active === true,
+        running: state.running === true,
+        queue_length: state.queue == null ? 0 : state.queue.length,
+        pending_input: state.pendingInput ?? [],
+      }
+    },
+  }))
 }
