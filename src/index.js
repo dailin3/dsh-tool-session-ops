@@ -146,7 +146,30 @@ export function apply(ctx, config) {
           properties: {
             request_id: { type: 'string' },
             session_id: { type: 'string' },
-            questions: { type: 'array', items: { type: 'object' } },
+            questions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  id: { type: 'string' },
+                  question: { type: 'string' },
+                  detail: { type: 'string' },
+                  header: { type: 'string' },
+                  options: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      properties: {
+                        label: { type: 'string' },
+                        description: { type: 'string' },
+                      },
+                    },
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -180,6 +203,7 @@ export function apply(ctx, config) {
         description: 'One answer per question id; each item has id, selected (array of option labels) and optional custom free text.',
         items: {
           type: 'object',
+          additionalProperties: false,
           properties: {
             id: { type: 'string' },
             selected: { type: 'array', items: { type: 'string' } },
