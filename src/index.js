@@ -94,6 +94,136 @@ export function apply(ctx, config) {
     })
   })
 
+  // --- Managed-question bridge -------------------------------------------
+  // `user-questions/request` is the sibling answerer waterfall to
+  // `approval/request`: a host-level listener sees every session's question.
+  // We intercept only managed sessions and hold their questions for the
+  // managing agent to answer via question_list / question_answer.
+  /** @type {Map<string, {id:string; sessionId:string; callId?:string; questions:unknown[]; resolve:(a:unknown)=>void; timeout: ReturnType<typeof setTimeout>}>} */
+  const questionPending = new Map()
+  let nextQuestionId = 1
+
+  const questionSettle = (id, answer) => {
+    const entry = questionPending.get(id)
+    if (entry === undefined) return
+    clearTimeout(entry.timeout)
+    questionPending.delete(id)
+    entry.resolve(answer)
+  }
+
+  ctx.on('user-questions/request', (request, next) => {
+    const agentSessionId = request.agent?.session?.id
+    if (agentSessionId === undefined || !managed.has(agentSessionId)) {
+      return next()
+    }
+    const id = `question-${agentSessionId}-${nextQuestionId++}`
+    const questions = Array.isArray(request.questions) ? request.questions : []
+    return new Promise((resolve) => {
+      const entry = {
+        id,
+        sessionId: agentSessionId,
+        callId: request.wait?.callId,
+        questions,
+        resolve,
+        timeout: setTimeout(() => questionSettle(id, { cancelled: true }), pendingTtlMs),
+      }
+      questionPending.set(id, entry)
+    })
+  })
+
+  ctx.tools.register(defineTool({
+    name: 'question_list',
+    host: 'independent',
+    description:
+      'List managed sessions currently waiting on an answer to a user question. Returns each pending question id, the session id, and the questions (with their options when provided). Use question_answer to answer one.',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            request_id: { type: 'string' },
+            session_id: { type: 'string' },
+            questions: { type: 'array', items: { type: 'object' } },
+          },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    presentCall: () => ({ card: 'generic', kind: 'read', title: 'List pending user questions' }),
+    isConcurrencySafe: () => true,
+    async execute() {
+      return [...questionPending.values()].map((entry) => ({
+        request_id: entry.id,
+        session_id: entry.sessionId,
+        questions: entry.questions,
+      }))
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'question_answer',
+    host: 'independent',
+    description:
+      'Answer one pending managed user-question request by request_id. Provide selected option labels per question id and an optional custom free-text answer. Only requests listed by question_list can be answered.',
+    parameters: {
+      request_id: {
+        type: 'string',
+        required: true,
+        description: 'The request_id returned by question_list.',
+      },
+      answers: {
+        type: 'array',
+        required: true,
+        description: 'One answer per question id; each item has id, selected (array of option labels) and optional custom free text.',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            selected: { type: 'array', items: { type: 'string' } },
+            custom: { type: 'string' },
+          },
+        },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          request_id: { type: 'string' },
+          answered: { type: 'number' },
+        },
+      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    presentCall: (args) => ({
+      card: 'generic',
+      kind: 'other',
+      title: 'Answer user question',
+      rawInput: args.request_id,
+    }),
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      if (exec.agent === undefined) {
+        throw new ToolContextUnavailableError('question_answer requires a calling agent')
+      }
+      const entry = questionPending.get(args.request_id)
+      if (entry === undefined) {
+        throw new SessionOpsError(`no pending user-question request ${args.request_id}`, 'SESSION_OPS_UNKNOWN_REQUEST')
+      }
+      const answered = args.answers.map((item) => ({
+        id: item.id,
+        selected: Array.isArray(item.selected) ? item.selected : [],
+        ...(item.custom === undefined ? {} : { custom: item.custom }),
+      }))
+      questionSettle(args.request_id, { answers: answered })
+      return { request_id: args.request_id, answered: answered.length }
+    },
+  }))
+
   ctx.tools.register(defineTool({
     name: 'approval_list',
     host: 'independent',
@@ -404,5 +534,10 @@ export function apply(ctx, config) {
       entry.resolve('unavailable')
     }
     pending.clear()
+    for (const entry of questionPending.values()) {
+      clearTimeout(entry.timeout)
+      entry.resolve({ cancelled: true })
+    }
+    questionPending.clear()
   })
 }
